@@ -26,7 +26,9 @@ from .retry_policies import is_transient_gundi_error
 logger = logging.getLogger(__name__)
 
 
-async def register_integration_in_gundi(gundi_client, type_slug=None, type_name=None, service_url=None, action_schedules=None):
+async def register_integration_in_gundi(
+    gundi_client, type_slug=None, type_name=None, service_url=None, action_schedules=None, type_description=None
+):
     # Prepare the integration name and value
     integration_type_slug = type_slug or INTEGRATION_TYPE_SLUG
     if not integration_type_slug:
@@ -40,7 +42,8 @@ async def register_integration_in_gundi(gundi_client, type_slug=None, type_name=
         "name": integration_type_name,
         "value": integration_type_slug,
         "description": (
-            INTEGRATION_TYPE_DESCRIPTION
+            type_description
+            or INTEGRATION_TYPE_DESCRIPTION
             or f"Default type for integrations with {integration_type_name}"
         ),
     }
