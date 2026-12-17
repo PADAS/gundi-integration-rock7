@@ -19,6 +19,32 @@ OBJECT_URL = BASE_URL + "/T"
 CHUNK_SIZE_DAYS = 30
 
 
+class Rock7Error(Exception):
+    """Base for failures of the Rock7 login.
+
+    Raised in place of the underlying httpx error, which keeps the login
+    request on it, password included. These carry a message and the HTTP
+    status only.
+    """
+
+    def __init__(self, message: str, status_code: Optional[int] = None):
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+
+
+class Rock7AuthError(Rock7Error):
+    """Rock7 rejected the username and password."""
+
+
+class Rock7ConnectionError(Rock7Error):
+    """Rock7 could not be reached, or did not answer in time."""
+
+
+class Rock7ResponseError(Rock7Error):
+    """Rock7 answered the login with an unexpected HTTP status."""
+
+
 class Group(BaseModel):
     """Represents a device group from the Rock7 API."""
     id: str = Field(alias="i")      # group ID used in API calls
@@ -108,12 +134,23 @@ async def rock7_session(username: str, password: str) -> AsyncGenerator[httpx.As
             "p": password,
             "Submit": "Log in"
         }
-        login_result = await session.post(LOGIN_URL, data=login_request)
-        login_result.raise_for_status()
-        
-        if not httpx.codes.is_success(login_result.status_code):
-            raise Exception("Failed to authenticate with Rock7")
-        
+        # The login form carries the password, and httpx keeps the request on
+        # every error it raises. Raise our own error instead, without chaining
+        # (`from None`), so the form cannot travel with the failure into logs
+        # or the portal's activity log.
+        try:
+            login_result = await session.post(LOGIN_URL, data=login_request)
+        except httpx.HTTPError as e:
+            raise Rock7ConnectionError(
+                f"Could not reach Rock7 to log in ({type(e).__name__})"
+            ) from None
+
+        status_code = login_result.status_code
+        if status_code in (httpx.codes.UNAUTHORIZED, httpx.codes.FORBIDDEN):
+            raise Rock7AuthError("Rock7 rejected the username or password", status_code=status_code)
+        if not httpx.codes.is_success(status_code):
+            raise Rock7ResponseError("Rock7 login failed", status_code=status_code)
+
         logger.info("Authenticated with Rock7")
         yield session
 
