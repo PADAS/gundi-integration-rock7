@@ -1,11 +1,17 @@
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime, timezone, timedelta
 from typing import AsyncGenerator, List
 import json
 import logging
+import httpx
 from app.actions.configurations import ServiceCredentialsConfig, get_auth_config, FetchLocationsConfig
-from app.actions.rock7_client import rock7_session, get_account_info, get_groups, get_devices, get_device_data, Observation
+from app.actions.rock7_client import (
+    rock7_session, get_account_info, get_groups, get_devices, get_device_data, Observation,
+    Rock7AuthError, Rock7ConnectionError, Rock7ResponseError,
+)
 from app.services.activity_logger import activity_logger
 from app.services.action_scheduler import crontab_schedule
+from app.services.errors import IntegrationAuthError, IntegrationBadResponseError, IntegrationConnectionError
 from app.services.gundi import send_observations_to_gundi
 from app.services.state import IntegrationStateManager
 from gundi_core.schemas.v2 import Integration
@@ -16,6 +22,28 @@ state_manager = IntegrationStateManager()
 
 # Batch size for sending observations to Gundi
 OBSERVATION_BATCH_SIZE = 100
+
+
+@asynccontextmanager
+async def authenticated_session(auth_config: ServiceCredentialsConfig) -> AsyncGenerator[httpx.AsyncClient, None]:
+    """Log in to Rock7, reporting a failed login in the runner's terms.
+
+    The runner titles the activity-log entry from these errors
+    ("Authentication failed", "Could not reach the provider", ...). Only the
+    login is translated: failures of later requests pass through unchanged.
+    """
+    async with AsyncExitStack() as stack:
+        try:
+            session = await stack.enter_async_context(
+                rock7_session(auth_config.username, auth_config.password.get_secret_value())
+            )
+        except Rock7AuthError as e:
+            raise IntegrationAuthError(e.message, status_code=e.status_code) from e
+        except Rock7ConnectionError as e:
+            raise IntegrationConnectionError(e.message) from e
+        except Rock7ResponseError as e:
+            raise IntegrationBadResponseError(e.message, status_code=e.status_code) from e
+        yield session
 
 
 async def action_auth(integration, action_config: ServiceCredentialsConfig):
@@ -69,7 +97,7 @@ async def fetch_locations(
     in all groups, using incremental sync based on the last
     highest timestamp per device.
     """
-    async with rock7_session(auth_config.username, auth_config.password.get_secret_value()) as session:
+    async with authenticated_session(auth_config) as session:
         account_info = await get_account_info(session)
         groups = await get_groups(session, account_info['accountId'])
 
